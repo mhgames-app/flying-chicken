@@ -1,0 +1,55 @@
+# 이 파일은 flying_chicken의 .github/deploy-repo/clean.yml을 배포 때 복사한 것이다.
+# 배포 · Actions 기록에 개인 계정명이 남지 않게 지운다. push로 시작한 실행은 올린 사람 이름이 남으므로,
+# 기본 토큰으로 다시 불러(실행자가 github-actions[bot]) 그 실행이 지운다. 사이트에는 영향이 없다.
+name: Clean records
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  deployments: write
+  pages: read
+
+concurrency:
+  group: clean-records
+  cancel-in-progress: true
+
+jobs:
+  request:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run clean.yml -R "$GITHUB_REPOSITORY"
+
+  clean:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      R: ${{ github.repository }}
+    steps:
+      # 게시 중에 지우면 안 된다
+      - name: Wait for Pages
+        run: |
+          for _ in $(seq 60); do
+            built=$(gh api "repos/$R/pages/builds/latest" --jq '.status + " " + .commit')
+            busy=$(gh api "repos/$R/actions/runs?per_page=100" --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID and .status != \"completed\")] | length")
+            [ "$built" = "built $GITHUB_SHA" ] && [ "$busy" = 0 ] && exit 0
+            sleep 10
+          done
+          echo '게시가 끝나지 않아 지우지 않습니다'
+          exit 1
+      - name: Delete records
+        run: |
+          for id in $(gh api --paginate "repos/$R/deployments" --jq '.[].id'); do
+            gh api -X POST "repos/$R/deployments/$id/statuses" -f state=inactive >/dev/null
+            gh api -X DELETE "repos/$R/deployments/$id"
+          done
+          for id in $(gh api --paginate "repos/$R/actions/runs?per_page=100" --jq ".workflow_runs[] | select(.id != $GITHUB_RUN_ID) | .id"); do
+            gh api -X DELETE "repos/$R/actions/runs/$id"
+          done
